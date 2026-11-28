@@ -63,13 +63,17 @@ originals on `127.0.0.1` only, converts HEIC and TIFF to JPEG in memory, and ser
 
 ## Reviewing and applying decisions
 
-On the review page every cluster starts as **Keep all**, so nothing happens unless you choose. For each cluster
-you can pick Keep all, Keep highest resolution (only when lower-resolution copies were found), Delete all,
-Move all, or Decide per image. Click a photo to see it full size; use the arrow keys to step through its
-cluster and Esc to close. Your marks are saved in the browser as you go.
+The guided review shows one group at a time. You can keep the whole group, skip it for now, or review
+suggested removals when the tool has verified smaller copies. Click a thumbnail to see the photo full
+size. Use the arrow keys to step through the group and Esc to close the viewer.
 
-When you are done, press **Copy JSON** and save the text to a file, for example `review.json`. Then do a dry
-run, which only prints what would happen:
+**Group details** explains the cohesion score and contains advanced group and individual photo choices.
+**See all groups** opens the complete list of groups on the page. Choices are saved in your browser.
+Use **Undo** to reverse the most recent change during the current visit.
+
+When you are done, open **Review marked photos** to see the affected files, then use **Save review** to
+download `review.json`. **Copy JSON** is also available under **Advanced review options**. The page
+records choices without changing any photos. To check what would happen, do a dry run:
 
 ```bash
 make apply ROOT=~/Pictures JSON=review.json
