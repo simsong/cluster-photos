@@ -6,7 +6,8 @@ Operation: make_sample.py writes synthetic photos into a temporary directory. ph
 clusters them; by default with the tiny-thumbnail stand-in embedder (seconds, no PyTorch, no download), or with
 the real CLIP model when E2E_MODEL=clip (downloads about 600 MB the first time). serve_review.py serves the page
 on a free port, and Playwright's Chromium opens it, checks the clusters and labels, opens a full-size photo in
-the lightbox, chooses "Keep best copy in all clusters", adds one per-photo exception and presses Copy JSON.
+the zoom viewer, accepts the suggested removals across all groups, adds one per-photo exception and presses
+Copy JSON.
 apply_review.py does a dry run of that JSON from the command line; the same plan is then executed in-process
 with a temporary "trash" folder (the real one uses the macOS Trash). Finally photo_clusters.py runs again, which
 must embed nothing new and find no copies left.
@@ -109,24 +110,34 @@ class EndToEnd(unittest.TestCase):
                 errors = []
                 page.on("pageerror", lambda e: errors.append(str(e)))
                 page.goto(url)
-                self.assertEqual(page.locator("section.cl").count(), n_clusters)
+                self.assertEqual(page.locator("section.group").count(), n_clusters)
+                page.locator("#all-groups").click()  # show every group, not one at a time
                 noise = next(r for r in rows if r["rel"] == "misc/noise0.png")["cluster"]
-                self.assertIn("identical files", page.locator(f"#cl{noise} h2").inner_text())
-                self.assertGreater(page.locator("section.cl h2", has_text="taken 2024-06-01").count(), 0)
-                self.assertIn(f"({n_copies:,} copies)", page.locator("#alldedupe").inner_text())
+                self.assertIn("files are identical", page.locator(f"#group-{noise} .description").inner_text())
+                self.assertGreater(page.locator("section.group .description", has_text="Taken 2024-06-01").count(), 0)
+                page.locator("details.export-options > summary").click()
+                self.assertIn(f"Review {n_copies} suggested removals", page.locator("#all-dedupe").inner_text())
 
-                # full-size photo through the server, in the lightbox
-                page.locator("section.cl .im img").first.click()
-                page.wait_for_function("document.getElementById('lbimg').complete && document.getElementById('lbimg').naturalWidth > 0")
+                # full-size photo through the server, in the zoom viewer
+                page.locator("section.group .photo .zoom").first.click()
+                page.wait_for_function("document.getElementById('zoom-image').complete && "
+                                       "document.getElementById('zoom-image').naturalWidth > 0")
                 page.keyboard.press("Escape")
-                self.assertFalse(page.locator("#lb").is_visible())
+                self.assertFalse(page.locator("#zoom-dialog").is_visible())
 
-                page.locator("#alldedupe").click()
+                page.locator("#all-dedupe").click()
+                page.locator("#review-confirm").click()
+                n_marked = n_copies
                 if exception_rel:
                     exc = next(r for r in rows if r["rel"] == exception_rel)
-                    page.locator(f'select[data-id="{exc["id"]}"]').select_option("delete")
-                    self.assertIn("1 photo exceptions", page.locator("#count").inner_text())
-                page.locator("#export").click()
+                    group = page.locator(f'section.group:has(.photo[data-id="{exc["id"]}"])')
+                    group.locator("details.group-details > summary").click()
+                    group.locator("details.advanced > summary").click()
+                    group.locator('button[data-action="individual"]', has_text="Show or hide").click()
+                    group.locator(f'.photo[data-id="{exc["id"]}"] select').select_option("delete")
+                    n_marked += 1
+                self.assertEqual(page.locator("#marks").inner_text(), f"{n_marked} photos marked")
+                page.locator("#copy").click()
                 review = json.loads(page.locator("#json").input_value())
                 browser.close()
             self.assertEqual(errors, [])

@@ -1,0 +1,62 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Photo Review</title>
+  <link rel="icon" href="data:,">
+  <style>$styles</style>
+</head>
+<body data-run="$run_id">
+  <header class="site-header">
+    <span class="brand">Photo Review</span>
+    <button class="quiet" id="all-groups" aria-pressed="false">See all groups</button>
+  </header>
+  <main>
+    <div class="progress-block">
+      <label for="progress" id="progress-label">Group 1 of $shown</label>
+      <progress id="progress" value="1" max="$shown"></progress>
+    </div>
+    <h1 id="title" tabindex="-1">Review similar photos</h1>
+    <p class="all-description" hidden>Showing $shown of $total groups.</p>
+    $empty
+    <div id="groups">$groups</div>
+    <footer class="review-footer">
+      <button class="quiet" id="previous">Previous group</button>
+      <div class="review-status">
+        <span id="marks" role="status"></span>
+        <button class="quiet" id="undo" disabled>Undo</button>
+      </div>
+      <button class="secondary" id="review">Review marked photos</button>
+    </footer>
+    <details class="advanced export-options">
+      <summary>Advanced review options</summary>
+      <button id="all-dedupe">Review $copies suggested removals across all groups</button>
+      <button id="copy">Copy JSON</button>
+      <label for="json" id="json-label" hidden>Review JSON</label>
+      <textarea id="json" readonly rows="4" hidden></textarea>
+      <p id="export-status" role="status"></p>
+    </details>
+  </main>
+  <dialog id="zoom-dialog" aria-labelledby="zoom-caption">
+    <div class="zoom-controls">
+      <button id="zoom-prev" aria-label="Previous photo">Previous photo</button>
+      <button id="zoom-next" aria-label="Next photo">Next photo</button>
+      <button id="zoom-close" autofocus>Close</button>
+    </div>
+    <img id="zoom-image" alt="">
+    <p id="zoom-caption"></p>
+    <p id="zoom-status" role="status" hidden></p>
+  </dialog>
+  <dialog id="review-dialog" aria-labelledby="review-title">
+    <h2 id="review-title"></h2>
+    <p id="review-description"></p>
+    <ul id="review-files"></ul>
+    <div class="actions">
+      <button class="primary" id="review-confirm" hidden></button>
+      <button class="secondary" id="review-close" autofocus>Back to photos</button>
+    </div>
+  </dialog>
+  <script>$script</script>
+</body>
+</html>

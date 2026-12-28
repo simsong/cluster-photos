@@ -85,15 +85,20 @@ originals on `127.0.0.1` only, converts HEIC and TIFF to JPEG in memory, and ser
 
 ## Reviewing and applying decisions
 
-On the review page every cluster starts as **Keep all**, so nothing happens unless you choose. For each cluster
-you can pick Keep all, Keep best copy (only when copies were found), Delete all, Move all, or Decide per image.
-A copy is a byte-identical file, a lower-resolution version, or a same-size re-save in a smaller file; each is
-labelled on the page, and the copy that would be kept is marked "best copy". Clusters made only of
-byte-identical files say "identical files" in their heading. Click a photo to see it full size; use the arrow keys to step through its
-cluster and Esc to close. Your marks are saved in the browser as you go.
+The guided review shows one group at a time. You can keep the whole group, skip it for now, or review
+suggested removals when the tool has verified copies. A copy is a byte-identical file, a lower-resolution
+version, or a same-size re-save in a smaller file; each is labelled on its thumbnail, and the copy that would be
+kept is marked "Best copy" (or "Larger version"). Groups made only of byte-identical files say so, and each group
+shows the dates its photos were taken. Click a thumbnail to see the photo full size. Use the arrow keys to step
+through the group and Esc to close the viewer.
 
-When you are done, press **Copy JSON** and save the text to a file, for example `review.json`. Then do a dry
-run, which only prints what would happen:
+**Group details** explains the cohesion score and contains advanced group and individual photo choices.
+**See all groups** opens the complete list of groups on the page. Choices are saved in your browser.
+Use **Undo** to reverse the most recent change during the current visit.
+
+When you are done, open **Review marked photos** to see the affected files, then use **Save review** to
+download `review.json`. **Copy JSON** is also available under **Advanced review options**. The page
+records choices without changing any photos. To check what would happen, do a dry run:
 
 ```bash
 make apply ROOT=~/Pictures JSON=review.json
@@ -200,7 +205,8 @@ camera frame numbers or capture times over 2 s apart are rejected. Files are vis
 then more bytes), and a file is marked as a copy only if it directly matches a better file that is itself kept.
 For a re-save, the larger file is kept on the reasoning that it is less compressed; this compares bytes across
 formats too, so a PNG and a JPEG of the same picture keep whichever file is larger. Byte-identical copies point
-to the same keeper as the file they duplicate. The page offers *Keep best copy* per cluster and for all clusters.
+to the same keeper as the file they duplicate. The page suggests removing the copies per group (*Review suggested removals*) and for all groups at once
+(*Review suggested removals across all groups*, under *Advanced review options*).
 
 ### 6. Applying decisions (`apply_review.py`)
 
@@ -232,7 +238,7 @@ still match its scanned SHA-256.
 `make test` runs the unit tests and an end-to-end test. The end-to-end test generates the sample photos, runs
 `photo_clusters.py` with the stand-in embedder, opens the review page through `serve_review.py` in a headless
 Chromium (via Playwright, installed on first use), checks the clusters and labels, opens a full-size photo,
-chooses *Keep best copy in all clusters*, adds a per-photo exception, presses *Copy JSON*, runs
+accepts the suggested removals across all groups, adds a per-photo exception, presses *Copy JSON*, runs
 `apply_review.py` as a dry run, carries the plan out against a temporary trash folder, and runs the pipeline
 again to confirm nothing is re-embedded and no copies remain. `make e2e-clip` runs the same test with the real
 CLIP model. GitHub Actions runs both on macOS for every pull request.
