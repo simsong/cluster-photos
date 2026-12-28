@@ -12,13 +12,14 @@ exceptions, stamped with a run id (a hash of clusters.csv). apply_review.py uses
 """
 
 import argparse
-import collections
 import csv
 import hashlib
 import html
 import os
 import sqlite3
 from multiprocessing import Pool
+from pathlib import Path
+from string import Template
 
 import numpy as np
 import torch
@@ -31,6 +32,7 @@ from resolution_dupes import find_lower_res
 Image.MAX_IMAGE_PIXELS = None
 ImageFile.LOAD_TRUNCATED_IMAGES = True
 K, START, STEPS, MAX_SIZE, COHESION = 20, 0.90, (0.92, 0.94, 0.96, 0.98), 300, 0.82
+REVIEW_UI = Path(__file__).resolve().parent / "review_ui"
 
 
 def knn_graph(M, k=K, start=START, block=4096):
@@ -86,16 +88,17 @@ def iid(path):
 
 
 def thumb(path, tdir):
-    """Write a 200 px JPEG thumbnail, keyed on path and size so changed files get a new one."""
-    name = hashlib.sha1(f"{path}|{os.stat(path).st_size}".encode()).hexdigest()[:16] + ".jpg"
+    """Write a 360 px JPEG thumbnail, keyed on path, size and modification time."""
+    stat = os.stat(path)
+    name = hashlib.sha1(f"{path}|{stat.st_size}|{stat.st_mtime_ns}|360".encode()).hexdigest()[:16] + ".jpg"
     dest = os.path.join(tdir, name)
     if not os.path.exists(dest):
         try:
             register_heif_opener()
             img = Image.open(path)
-            img.draft("RGB", (400, 400))
+            img.draft("RGB", (720, 720))
             img = ImageOps.exif_transpose(img).convert("RGB")
-            img.thumbnail((200, 200))
+            img.thumbnail((360, 360))
             img.save(dest, quality=75)
         except Exception:
             return ""
@@ -104,6 +107,91 @@ def thumb(path, tdir):
 
 def _thumb(args):
     return args[0], thumb(*args)
+
+
+def render_group(k, members, paths, dims, embeddings, lower, thumbs, root):
+    """Render one group with enough metadata to preview the same actions as apply_review."""
+    center = embeddings[members].mean(0)
+    center /= np.linalg.norm(center)
+    cohesion = float((embeddings[members] @ center).mean())
+    keepers = {lower[x] for x in members if x in lower}
+    copies = sum(x in lower for x in members)
+    figures = []
+    for x in members:
+        path = paths[x]
+        photo_id = iid(path)
+        name = html.escape(os.path.basename(path))
+        relative = html.escape(path.removeprefix(root))
+        thumb_src = thumbs.get(path)
+        preview = (f'<img loading="lazy" src="{thumb_src}" alt="">'
+                   if thumb_src else '<span class="missing">Preview unavailable</span>')
+        kind, badge = ("smaller", "Smaller copy") if x in lower else (
+            ("larger", "Larger version") if x in keepers else ("", ""))
+        label = f'<span class="badge">{badge}</span>' if badge else ""
+        keeper = iid(paths[lower[x]]) if x in lower else ""
+        figures.append(f"""
+<figure class="photo {kind}" data-id="{photo_id}" data-keeper="{keeper}" data-path="{relative}"
+        data-full="{html.escape(Path(path).as_uri())}" data-dims="{html.escape(dims[path])}">
+  <button type="button" class="zoom" aria-label="Zoom {relative}">{preview}{label}</button>
+  <figcaption>{name}</figcaption>
+  <span class="photo-state" hidden></span>
+  <label class="override" hidden>Decision for {name}
+    <select data-action="photo">
+      <option value="">Use group decision</option><option value="keep">Keep</option>
+      <option value="delete">Mark for removal</option><option value="move">Mark for move</option>
+    </select>
+  </label>
+</figure>""")
+    description = (f"These {len(members)} photos look alike. " +
+                   ("One is a verified smaller copy." if copies == 1 else
+                    f"{copies} are verified smaller copies." if copies else "No copies were verified."))
+    suggestion = (f'<button class="primary" data-action="suggest">Review {copies} suggested '
+                  f'{"removal" if copies == 1 else "removals"}</button>' if copies else
+                  '<button class="primary" data-action="individual">Choose individual photos</button>')
+    return f"""
+<section class="group" id="group-{k}" data-group="{k}" data-copies="{copies}" {"hidden" if k != 1 else ""}>
+  <h2 class="group-title" tabindex="-1">Group {k}</h2>
+  <p class="description">{description}</p>
+  <div class="photos">{"".join(figures)}</div>
+  <p class="zoom-hint">Select a photo to zoom.</p>
+  <details class="group-details">
+    <summary>Group details</summary>
+    <p class="score">Cohesion score <strong>{cohesion:.3f}</strong></p>
+    <p>Shows how closely the photos fit the same visual group.<br>Duplicate copies are checked separately.</p>
+    <details class="advanced">
+      <summary>Advanced group options</summary>
+      <label>Group decision
+        <select data-action="group">
+          <option value="keep">Keep all</option>
+          {'<option value="dedupe">Mark smaller copies for removal</option>' if copies else ''}
+          <option value="delete">Mark all for removal</option>
+          <option value="move">Mark all for move to Documents</option>
+          <option value="each">Choose individual photos</option>
+        </select>
+      </label>
+      <button data-action="individual">Show or hide individual choices</button>
+    </details>
+  </details>
+  <div class="decisions">
+    <p>Your photos stay unchanged while you review.</p>
+    <div class="actions">
+      {suggestion}
+      <button class="secondary" data-action="keep">Keep all {len(members)}</button>
+      <button class="quiet" data-action="skip">Skip for now</button>
+    </div>
+  </div>
+</section>"""
+
+
+def render_page(groups, run_id, shown, total, copies):
+    """Inline the review UI so the generated HTML can still be opened directly."""
+    template = Template((REVIEW_UI / "page.html").read_text(encoding="utf-8"))
+    return template.substitute(
+        styles=(REVIEW_UI / "review.css").read_text(encoding="utf-8"),
+        script=(REVIEW_UI / "review.js").read_text(encoding="utf-8"),
+        run_id=run_id, groups=groups, shown=shown, total=total, copies=copies,
+        empty="" if shown else '<p class="description">No photo groups to review.</p>',
+    )
 
 
 def build(root, db_path, out, top_n=500):
@@ -116,7 +204,7 @@ def build(root, db_path, out, top_n=500):
             if p.startswith(PHOTOS) and os.path.exists(p) and ".photoslibrary/" not in p]
     paths = [r[0] for r in rows]
     dims = {r[0]: f"{r[2]}×{r[3]}" for r in rows}
-    E = np.stack([np.frombuffer(r[1], np.float32) for r in rows])
+    E = np.stack([np.frombuffer(r[1], np.float32) for r in rows]) if rows else np.empty((0, 0), np.float32)
     n = len(paths)
     dev = "cuda" if torch.cuda.is_available() else "mps" if torch.backends.mps.is_available() else "cpu"
     M = torch.from_numpy(E).to(dev)
@@ -144,116 +232,12 @@ def build(root, db_path, out, top_n=500):
     with Pool(12) as pool:
         thumbs = dict(pool.map(_thumb, [(paths[x], tdir) for c in top for x in c], chunksize=16))
 
-    def cluster_html(k, c):
-        c = sorted(c, key=lambda x: paths[x])
-        cen = E[c].mean(0)
-        cen /= np.linalg.norm(cen)
-        coh = float((E[c] @ cen).mean())
-        folders = collections.Counter(os.path.dirname(paths[x]).removeprefix(PHOTOS) for x in c).most_common(3)
-        fold = "; ".join(f"{html.escape(f)} ({m})" for f, m in folders)
-        n_low = sum(x in lower for x in c)
-        choices = [("keep", "Keep all"), ("delete", "Delete all"), ("move", "Move all to ~/Documents"), ("each", "Decide per image")]
-        if n_low:
-            choices.insert(1, ("dedupe", f"Keep highest resolution (delete {n_low} lower-res)"))
-        acts = "".join(f'<label><input type="radio" name="c{k}" value="{v}" data-c="{k}"{" checked" if v == "keep" else ""}> {t}</label>'
-                       for v, t in choices)
-        keepers = {lower[x] for x in c if x in lower}
-        tag = lambda x: (f'<div class="res low">lower-res copy ({dims[paths[x]]})</div>' if x in lower
-                         else f'<div class="res high">highest res ({dims[paths[x]]})</div>' if x in keepers else "")
-        imgs = "".join(
-            f'<figure class="im" data-id="{iid(paths[x])}" data-c="{k}"{" data-lower=1" if x in lower else ""}><img loading="lazy" src="{thumbs.get(paths[x], "")}" '
-            f'data-full="file://{html.escape(paths[x])}" data-path="{html.escape(paths[x].removeprefix(PHOTOS))}" data-dims="{dims[paths[x]]}">'
-            f'{tag(x)}<figcaption>{html.escape(os.path.basename(paths[x]))}</figcaption>'
-            f'<select data-id="{iid(paths[x])}" data-c="{k}"><option value="">(cluster choice)</option><option value="keep">keep</option>'
-            f'<option value="delete">delete</option><option value="move">move to Documents</option></select></figure>' for x in c)
-        return (f'<section class="cl" id="cl{k}" data-low="{n_low}"><h2>#{k} · {len(c)} images{f" · {n_low} lower-res copies" if n_low else ""} · cohesion {coh:.3f}</h2><div class="m">{fold}</div>'
-                f'<div class="acts">{acts}</div><div class="grid">{imgs}</div></section>')
-
-    body = "".join(cluster_html(k, c) for k, c in enumerate(top, 1))
-    page = f"""<!doctype html><html><head><meta charset="utf-8"><title>Photo Clusters</title>
-<meta name="viewport" content="width=device-width, initial-scale=1">
-<style>
-:root{{--bg:#fafafa;--fg:#222;--card:#fff;--muted:#666;--line:#ddd}}
-@media (prefers-color-scheme: dark){{:root{{--bg:#151515;--fg:#eee;--card:#222;--muted:#aaa;--line:#333}}}}
-body{{background:var(--bg);color:var(--fg);font:13px system-ui,sans-serif;margin:0 16px 60px}}
-.bar{{position:sticky;top:0;background:var(--bg);border-bottom:1px solid var(--line);padding:8px 0;z-index:3;display:flex;gap:12px;flex-wrap:wrap;align-items:center}}
-.cl{{background:var(--card);border:1px solid var(--line);margin:10px 0;padding:8px;border-left:6px solid #2e9e4f}}
-.cl.delete{{border-left-color:#d23c3c}} .cl.move{{border-left-color:#2f6fd6}} .cl.each{{border-left-color:#a15c00}} .cl.dedupe{{border-left-color:#8a4fd0}}
-.res{{font-size:10px;font-weight:700}} .res.low{{color:#d23c3c}} .res.high{{color:#2e9e4f}}
-.cl h2{{margin:2px 0;font-size:15px}} .m{{color:var(--muted);font-size:12px}} .acts label{{margin-right:12px;font-weight:600}}
-.grid{{display:grid;grid-template-columns:repeat(auto-fill,minmax(150px,1fr));gap:6px;margin-top:6px}}
-.im{{margin:0;padding:3px;border-radius:4px;outline:3px solid transparent}} .im img{{width:100%;height:120px;object-fit:contain;cursor:zoom-in}}
-.im.delete{{outline-color:#d23c3c}} .im.delete img{{opacity:.55}} .im.move{{outline-color:#2f6fd6}} .im.keep{{outline-color:#2e9e4f}}
-figcaption{{font-size:10px;word-break:break-all;color:var(--muted)}} select{{width:100%;font-size:11px}}
-#lb{{position:fixed;inset:0;background:rgba(0,0,0,.88);display:none;z-index:9;align-items:center;justify-content:center;flex-direction:column;color:#eee}}
-#lb img{{max-width:96vw;max-height:88vh;object-fit:contain}} #lb.on{{display:flex}} #lbcap{{font-size:12px;margin-top:6px}}
-textarea{{width:100%}}
-</style></head><body>
-<div class="bar"><b>Photo clusters</b> <span>{len(top)} largest of {len(clusters):,} clusters ({n:,} images)</span>
-<span id="count"></span><button id="alldedupe" title="Applies to clusters still set to Keep all">Keep highest resolution in all clusters ({len(lower):,} lower-res)</button><button id="export">Copy JSON</button><span id="status"></span></div>
-<div id="out" hidden><textarea id="json" readonly rows="4"></textarea></div>
-<p><b>Keep highest resolution</b> deletes only files confirmed to be the same uncropped picture as a larger file in the cluster.
-Every cluster defaults to <b>Keep all</b>, so nothing happens unless you choose. Pick one action per cluster. With <b>Decide per image</b>,
-or to make an exception, use the menu under any photo. Click a photo to see it full size here (Esc or click to close), and arrow keys step
-through its cluster. Your marks are saved in this browser as you go. When done, press Copy JSON and save the text to a file, such as review.json.</p>
-{body}
-<div id="lb"><img id="lbimg"><div id="lbcap"></div></div>
-<script>
-const RUN = "{run_id}", KEY = "cluster-review-" + RUN;
-let D = {{run: RUN, c: {{}}, x: {{}}}};
-try {{ D = Object.assign(D, JSON.parse(localStorage.getItem(KEY) || "{{}}")); }} catch (e) {{}}
-const save = () => {{ try {{ localStorage.setItem(KEY, JSON.stringify(D)); }} catch (e) {{}} }};
-function paint(k) {{
-  const sec = document.getElementById("cl" + k), a = D.c[k] || "keep";
-  sec.classList.remove("keep", "delete", "move", "each", "dedupe"); sec.classList.add(a);
-  sec.querySelectorAll(".im").forEach(f => {{
-    const x = D.x[f.dataset.id] || (a === "each" ? "" : a === "dedupe" ? (f.dataset.lower ? "delete" : "keep") : a);
-    f.classList.remove("keep", "delete", "move"); if (x) f.classList.add(x);
-    f.querySelector("select").value = D.x[f.dataset.id] || "";
-  }});
-  const r = sec.querySelector(`input[value="${{a}}"]`); if (r) r.checked = true;
-}}
-function count() {{
-  document.getElementById("count").textContent = Object.keys(D.c).length + " clusters set · " + Object.keys(D.x).length + " photo exceptions";
-}}
-document.addEventListener("change", e => {{
-  const el = e.target;
-  if (el.type === "radio" && el.dataset.c) {{ if (el.value === "keep") delete D.c[el.dataset.c]; else D.c[el.dataset.c] = el.value; paint(el.dataset.c); }}
-  else if (el.tagName === "SELECT") {{ if (el.value) D.x[el.dataset.id] = el.value; else delete D.x[el.dataset.id]; paint(el.dataset.c); }}
-  count(); save();
-}});
-let cur = null;
-const lb = document.getElementById("lb"), lbimg = document.getElementById("lbimg"), cap = document.getElementById("lbcap");
-function show(img) {{ cur = img; lbimg.src = location.protocol.startsWith("http") ? "photo/" + img.closest(".im").dataset.id : img.dataset.full; cap.textContent = img.dataset.path + " · " + img.dataset.dims; lb.classList.add("on"); }}
-document.addEventListener("click", e => {{
-  if (e.target.matches(".im img")) {{ e.preventDefault(); show(e.target); }}
-  else if (lb.classList.contains("on") && e.target.closest("#lb")) lb.classList.remove("on");
-}});
-document.addEventListener("keydown", e => {{
-  if (!lb.classList.contains("on")) return;
-  if (e.key === "Escape") lb.classList.remove("on");
-  if (e.key === "ArrowRight" || e.key === "ArrowLeft") {{
-    const all = [...cur.closest(".grid").querySelectorAll("img")], i = all.indexOf(cur);
-    const j = (i + (e.key === "ArrowRight" ? 1 : -1) + all.length) % all.length; show(all[j]);
-  }}
-}});
-document.querySelectorAll(".cl").forEach(s => paint(s.id.slice(2))); count();
-document.getElementById("alldedupe").onclick = () => {{
-  document.querySelectorAll(".cl").forEach(s => {{
-    const k = s.id.slice(2);
-    if (Number(s.dataset.low) && !D.c[k]) {{ D.c[k] = "dedupe"; paint(k); }}
-  }});
-  count(); save();
-}};
-document.getElementById("export").onclick = () => {{
-  const t = document.getElementById("json"), j = JSON.stringify(D);
-  document.getElementById("out").hidden = false; t.value = j; t.select();
-  (navigator.clipboard ? navigator.clipboard.writeText(j) : Promise.reject()).then(
-    () => document.getElementById("status").textContent = "copied: save it to a file such as review.json",
-    () => document.getElementById("status").textContent = "select the text above and copy it");
-}};
-</script></body></html>"""
-    with open(os.path.join(out, "cluster_review.html"), "w") as f:
+    body = "".join(
+        render_group(k, sorted(c, key=paths.__getitem__), paths, dims, E, lower, thumbs, PHOTOS)
+        for k, c in enumerate(top, 1)
+    )
+    page = render_page(body, run_id, len(top), len(clusters), len(lower))
+    with open(os.path.join(out, "cluster_review.html"), "w", encoding="utf-8") as f:
         f.write(page)
     print("wrote", os.path.join(out, "cluster_review.html"))
     return run_id
